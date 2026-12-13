@@ -1,6 +1,6 @@
 # DopaFly — Connectome-Constrained Neural-Dynamics Workbench
 
-DopaFly combines a Streamlit research interface, a reusable Python backend and a Google Colab workflow.
+DopaFly contains the original interactive Streamlit workbench plus a modular Python backend and a Google Colab workflow.
 
 ## Open the Colab notebook
 
@@ -12,7 +12,7 @@ DopaFly combines a Streamlit research interface, a reusable Python backend and a
 4. Inspect the baseline LIF run and matched DA-parameter sensitivity comparison.
 5. Download scenario metrics, node-level responses and the run manifest.
 
-The notebook clones this repository and imports the shared modules in `backend/`. It starts with a 500-node cap for Colab resource safety.
+The Colab notebook imports the modular code in `backend/`. The current Streamlit app retains its original self-contained implementation; the notebook and app should be treated as separate execution interfaces until their model implementations are formally reconciled and tested.
 
 ## Repository layout
 
@@ -43,7 +43,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Upload your edge CSV in the app sidebar. The dataset is not assumed to be bundled in this repository.
+Upload your edge CSV in the app sidebar. No dataset is bundled by default.
 
 ## Input data
 
@@ -53,7 +53,7 @@ Accepted source columns include `source`, `from`, `pre_root_id`; target columns 
 
 - Directed matrix convention: `W[i,j]` represents an edge from presynaptic node `i` to postsynaptic node `j`.
 - GABA-labelled fast edges are assigned a negative sign; other non-DA edges are positive in this simplified prototype.
-- DA-labelled edges are represented separately and enter through an explicit modulatory current term.
+- DA-labelled edges are represented separately and enter through an explicit modulatory current term in the Colab backend.
 - The DA multiplier is dimensionless. It is not dopamine concentration, receptor occupancy, medication dose or a pharmacological intervention.
 - Optional STDP-inspired plasticity is a modelling scaffold, not a validated Drosophila learning rule.
 - Receptor-specific expression and intracellular signalling are not inferred from the edge CSV.
