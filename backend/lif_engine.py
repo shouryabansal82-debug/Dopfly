@@ -32,7 +32,7 @@ class LIFConfig:
         if self.noise_std<0 or self.synaptic_gain<0: raise ValueError("Noise and gain cannot be negative.")
         if self.weight_min>self.weight_max: raise ValueError("weight_min cannot exceed weight_max.")
 
-def run_lif(fast_matrix, da_matrix, config: LIFConfig):
+def run_lif(fast_matrix, da_matrix, config: LIFConfig, stimulus_indices=None, stimulus_amplitude=0.0, stimulus_start_ms=0.0, stimulus_end_ms=None):
     config.validate()
     rng=np.random.default_rng(config.seed); n=fast_matrix.shape[0]
     steps=max(1,int(round(config.duration_ms/config.dt_ms))); dt=config.dt_ms
@@ -50,13 +50,23 @@ def run_lif(fast_matrix, da_matrix, config: LIFConfig):
     fr,fc,fv=fcoo.row,fcoo.col,fcoo.data.copy()
     dr,dc,dv=dcoo.row,dcoo.col,dcoo.data.copy()
     plasticity_trace=[]
+    stimulus_mask=np.zeros(n,dtype=bool)
+    if stimulus_indices is not None:
+        valid_idx=np.asarray(list(stimulus_indices),dtype=int)
+        valid_idx=valid_idx[(valid_idx>=0)&(valid_idx<n)]
+        stimulus_mask[valid_idx]=True
+    stim_start=max(0,int(round(float(stimulus_start_ms)/dt)))
+    stim_end=steps if stimulus_end_ms is None else min(steps,int(round(float(stimulus_end_ms)/dt)))
     for t in range(steps):
         fast_trace*=fast_alpha; da_trace*=da_alpha
         fast_current=np.asarray(plastic_fast.T@fast_trace).ravel()
         da_current=np.asarray(plastic_da.T@da_trace).ravel()
         noise=rng.normal(0.0,config.noise_std,n) if config.noise_std else 0.0
         active=refractory<=0
-        total=(config.external_current+config.synaptic_gain*fast_current+
+        stimulus=np.zeros(n,dtype=np.float32)
+        if stim_start<=t<stim_end and np.any(stimulus_mask):
+            stimulus[stimulus_mask]=float(stimulus_amplitude)
+        total=(config.external_current+stimulus+config.synaptic_gain*fast_current+
           config.synaptic_gain*config.dopamine_gain*config.dopamine_sign*da_current+noise)
         voltage[active]+= (-(voltage[active]-config.leak_mv)+total[active])*alpha_m
         refractory[refractory>0]-=1
