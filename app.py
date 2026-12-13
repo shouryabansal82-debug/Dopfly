@@ -276,9 +276,9 @@ with experiment_tab:
     }
     preset = st.selectbox("Select computational condition", list(preset_labels),
         help="These are in-silico sensitivity scenarios. They are not drug, treatment or dopamine-release settings.")
-    da_multiplier = st.slider("Selected pathway contribution factor", 0.0, 2.0,
-        float(preset_labels[preset]), 0.05,
-        help="0 = remove the selected source's DA-labelled matrix contribution; 1 = reference; above 1 = increase its mathematical contribution.")
+    da_multiplier = float(preset_labels[preset])
+    st.metric("Selected pathway model factor", f"{da_multiplier:.2f}×")
+    st.caption("0.00 = blocked in the model · 0.50 = reduced · 1.00 = reference · 1.50 = increased model contribution.")
     selected_source_rows = da_edges[da_edges.source.astype(str) == str(source_pick)]
     st.caption(f"Pathway selected: {source_pick} → {selected_source_rows.target.nunique()} distinct recorded DA-labelled targets · {len(selected_source_rows)} edge records.")
     st.markdown("#### Simulation protocol")
@@ -380,6 +380,14 @@ with experiment_tab:
         st.markdown("#### Selected DA-associated source → downstream targets")
         if len(path_edges):
             path_response=path_edges.merge(response[["node_id","baseline_rate_hz","perturbed_rate_hz","delta_rate_hz"]],left_on="target",right_on="node_id",how="left").drop(columns=["node_id"])
+            st.markdown("##### Direct-target response")
+            st.caption("These are the recorded direct targets of the selected source. Their simulated rate changes are model outputs, not measured biological responses.")
+            direct_targets = path_response.drop_duplicates("target").sort_values("delta_rate_hz", key=lambda x: x.abs(), ascending=False).head(25)
+            st.plotly_chart(px.bar(direct_targets.sort_values("delta_rate_hz"),
+                x="delta_rate_hz", y="target", orientation="h",
+                title="Simulated firing-rate change in direct pathway targets",
+                labels={"delta_rate_hz":"Change in simulated firing rate (Hz)","target":"Target neuron ID"}),
+                use_container_width=True)
             st.dataframe(path_response.sort_values("weight",ascending=False).head(50),use_container_width=True,hide_index=True)
         else:
             st.info("No outgoing DA-labelled edges were found for the selected source.")
