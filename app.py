@@ -66,9 +66,103 @@ if len(nodes)<2:
     st.error("The selected network has fewer than two nodes. Increase the node cap or inspect the CSV.")
     st.stop()
 
-tabs=st.tabs(["Experiment bench","Dopamine pathway & connectome","Parameter sweep","Methods & exports"])
+# Researcher-facing circuit studio: all edits are overlays; the uploaded observations stay immutable.
+if "circuit_edge_edits" not in st.session_state:
+    st.session_state["circuit_edge_edits"] = {}
+if "hypothetical_edges" not in st.session_state:
+    st.session_state["hypothetical_edges"] = []
 
-with tabs[0]:
+studio, experiment_tab, pathway_tab, sweep_tab, methods_tab = st.tabs([
+    "Circuit studio", "Experiment bench", "Dopamine pathway & connectome",
+    "Parameter sweep", "Methods & exports"
+])
+
+with studio:
+    st.subheader("Visual circuit editor")
+    st.write("Select an observed connection, then create a separate hypothetical model version. The source CSV is never modified.")
+    st.info("This is a dry-lab hypothesis-testing environment intended to help prioritise questions and reduce unnecessary animal experiments—not a validated replacement for preclinical studies.")
+    edge_labels = [
+        f"{i} · {row.source} → {row.target} · {row.transmitter} · {row.neuropil}"
+        for i, row in edges.iterrows()
+    ]
+    chosen_label = st.selectbox("Choose an observed connection", edge_labels, key="studio_edge")
+    chosen_i = int(chosen_label.split(" · ", 1)[0])
+    selected_edge = edges.iloc[chosen_i]
+    st.markdown("#### Selected connection")
+    a,b,c = st.columns(3)
+    a.metric("From neuron", str(selected_edge.source))
+    b.metric("To neuron", str(selected_edge.target))
+    c.metric("Recorded annotation", str(selected_edge.transmitter))
+    st.caption(f"Neuropil: {selected_edge.neuropil} · Uploaded weight: {float(selected_edge.weight):.4g}")
+    edit = st.session_state["circuit_edge_edits"].get(chosen_i, {"enabled": True, "weight": float(selected_edge.weight)})
+    x,y = st.columns(2)
+    with x:
+        edited_enabled = st.checkbox("Include this edge in the experimental model", value=bool(edit["enabled"]), key=f"edge_enabled_{chosen_i}")
+    with y:
+        edited_weight = st.number_input("Experimental model weight", min_value=0.0, max_value=1000000.0,
+            value=float(edit["weight"]), step=0.1, key=f"edge_weight_{chosen_i}")
+    if st.button("Apply edit to experimental copy", key="apply_edge_edit"):
+        st.session_state["circuit_edge_edits"][chosen_i] = {"enabled": edited_enabled, "weight": edited_weight}
+        st.success("Experimental copy updated. Uploaded observation remains unchanged.")
+        st.rerun()
+    st.divider()
+    st.markdown("#### Add a hypothetical connection")
+    left,right = st.columns(2)
+    with left:
+        new_source = st.selectbox("Presynaptic neuron", nodes, key="hyp_source")
+        new_target = st.selectbox("Postsynaptic neuron", nodes, key="hyp_target")
+    with right:
+        new_tx = st.selectbox("Model annotation", ["ACH", "DA", "GABA", "GLUT", "HYPOTHETICAL_UNKNOWN"], key="hyp_tx")
+        new_weight = st.number_input("Hypothetical weight", min_value=0.0, max_value=1000000.0, value=1.0, step=0.1, key="hyp_weight")
+    if st.button("Add hypothetical connection", key="add_hyp_edge"):
+        if new_source == new_target:
+            st.error("Choose two different neurons for this hypothetical connection.")
+        else:
+            st.session_state["hypothetical_edges"].append({
+                "source": str(new_source), "target": str(new_target), "weight": float(new_weight),
+                "neuropil": "Hypothetical", "transmitter": str(new_tx), "provenance": "HYPOTHETICAL"
+            })
+            st.success("Hypothetical edge added to the experimental copy.")
+            st.rerun()
+    if st.session_state["hypothetical_edges"]:
+        st.markdown("#### Hypothetical connections in this model version")
+        st.dataframe(pd.DataFrame(st.session_state["hypothetical_edges"]), use_container_width=True, hide_index=True)
+        if st.button("Clear all hypothetical connections", key="clear_hyp_edges"):
+            st.session_state["hypothetical_edges"] = []
+            st.rerun()
+    if st.button("Reset all circuit edits", key="reset_circuit"):
+        st.session_state["circuit_edge_edits"] = {}
+        st.session_state["hypothetical_edges"] = []
+        st.success("Experimental copy reset to uploaded connectome.")
+        st.rerun()
+
+# Build model matrices from an editable overlay while retaining provenance.
+working_edges = edges.copy()
+working_edges["provenance"] = "OBSERVED_UPLOAD"
+for edge_i, edit in st.session_state["circuit_edge_edits"].items():
+    if edge_i < len(working_edges):
+        if not edit["enabled"]:
+            working_edges = working_edges.drop(index=edge_i)
+        else:
+            working_edges.loc[edge_i, "weight"] = float(edit["weight"])
+if st.session_state["hypothetical_edges"]:
+    working_edges = pd.concat([working_edges, pd.DataFrame(st.session_state["hypothetical_edges"])], ignore_index=True)
+working_edges = working_edges.reset_index(drop=True)
+active_src = working_edges.source.map(node_to_idx).to_numpy(dtype=int)
+active_dst = working_edges.target.map(node_to_idx).to_numpy(dtype=int)
+active_weights = working_edges.weight.to_numpy(dtype=float)
+active_fast_matrix, active_da_matrix, active_da_mask = edge_matrices(
+    working_edges, active_src, active_dst, active_weights, len(nodes)
+)
+st.session_state["active_circuit_summary"] = {
+    "observed_edges_in_model": int((working_edges.provenance == "OBSERVED_UPLOAD").sum()),
+    "hypothetical_edges": int((working_edges.provenance == "HYPOTHETICAL").sum()),
+    "disabled_or_removed_observed_edges": int(len(edges) - (working_edges.provenance == "OBSERVED_UPLOAD").sum())
+}
+
+
+
+with experiment_tab:
     st.subheader("Interactive perturbation experiment")
     st.write("Choose a DA-associated source node, apply a time-windowed input drive, and compare downstream network dynamics under baseline and perturbed DA-edge settings.")
     candidate_sources=da_sources if da_sources else nodes
@@ -122,7 +216,7 @@ with tabs[0]:
             synaptic_gain=float(syn_gain),dopamine_multiplier=1.0,dopamine_gain=float(da_gain),
             seed=seed,plasticity=plasticity,learning_rate=float(learning_rate))
         with st.spinner("Running matched sparse-network simulations..."):
-            unperturbed=run_lif(fast_matrix,da_matrix,cfg,stim_indices,0.0,stim_start,stim_end_effective)
+            unperturbed=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,0.0,stim_start,stim_end_effective)
             stimulated_base=run_lif(fast_matrix,da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
             pert_cfg=LIFConfig(**{**cfg.__dict__,"dopamine_multiplier":float(da_multiplier)})
             perturbed=run_lif(fast_matrix,da_matrix,pert_cfg,stim_indices,stimulus,stim_start,stim_end_effective)
@@ -187,12 +281,12 @@ with tabs[0]:
             st.info("No outgoing DA-labelled edges were found for the selected source.")
         st.download_button("Download node responses",response.to_csv(index=False).encode(),file_name="dopafly_node_responses.csv",mime="text/csv")
         st.download_button("Download scenario metrics",compare.to_csv(index=False).encode(),file_name="dopafly_scenario_metrics.csv",mime="text/csv")
-        manifest={"project":"DopaFly","nodes_modelled":len(nodes),"edges_modelled":len(edges),"da_edges_modelled":len(da_edges),
+        manifest={"project":"DopaFly","nodes_modelled":len(nodes),"edges_modelled":len(working_edges),"da_edges_modelled":int(active_da_mask.sum()),
             "stimulated_nodes":exp["stimulated_nodes"],"settings":exp["settings"],
             "interpretation":"exploratory simulated neural dynamics; not a validated behavioural or disease prediction"}
         st.download_button("Download experiment manifest",json.dumps(manifest,indent=2).encode(),file_name="dopafly_experiment_manifest.json",mime="application/json")
 
-with tabs[1]:
+with pathway_tab:
     st.subheader("Visual pathway explorer")
     st.write("Follow recorded DA-labelled connections from a selected source. Select points on the graph to collect neuron IDs for the experiment controls.")
     st.info("The map shows recorded connectivity, not a complete biological pathway or proof of dopamine release/receptor activation.")
@@ -254,7 +348,7 @@ with tabs[1]:
     st.dataframe(view.sort_values("weight",ascending=False).head(500),use_container_width=True,hide_index=True)
     st.download_button("Download filtered connectome",view.to_csv(index=False).encode(),file_name="dopafly_filtered_connectome.csv",mime="text/csv")
 
-with tabs[2]:
+with sweep_tab:
     st.subheader("DA-parameter response surface")
     st.write("Run a matched-seed parameter sweep to inspect how network-level activity changes across DA-labelled-edge multiplier settings.")
     default_values=[0.0,0.25,0.5,0.75,1.0,1.25,1.5,2.0]
@@ -290,7 +384,7 @@ with tabs[2]:
         st.plotly_chart(sf,use_container_width=True)
         st.download_button("Download parameter sweep",sweep_df.to_csv(index=False).encode(),file_name="dopafly_parameter_sweep.csv",mime="text/csv")
 
-with tabs[3]:
+with methods_tab:
     st.subheader("How to use DopaFly")
     st.markdown("""
 1. **Upload** the original connectome edge-list CSV in the sidebar.
@@ -322,4 +416,4 @@ The DA multiplier is a dimensionless model sensitivity parameter. Use results to
         "neuropils":sorted(edges.neuropil.unique().tolist()),"transmitter_labels":sorted(edges.transmitter.unique().tolist()),
         "DA_edges_modelled":int(len(da_edges)),"model":"exploratory current-based LIF"})
 
-st.caption("DopaFly · Visual research prototype · Simulated sensitivity analysis only; not a diagnostic, treatment-selection or clinical decision-support system. Validate dataset release, annotation semantics, licensing and model assumptions before research claims.")
+st.caption("DopaFly · Dry-lab hypothesis-prioritisation prototype supporting the 3Rs (Replacement, Reduction, Refinement). It may help reduce or target follow-up animal studies, but is not validated to replace all preclinical studies, establish efficacy, or support clinical decisions. Validate data provenance, model assumptions and predictions experimentally.")
