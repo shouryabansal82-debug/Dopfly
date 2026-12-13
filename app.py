@@ -19,8 +19,8 @@ div[data-testid="stMetric"]{border:1px solid rgba(128,128,128,.2);padding:.7rem;
 """, unsafe_allow_html=True)
 st.markdown("""
 <div class="hero"><h1 style="margin:0">DopaFly</h1>
-<p style="font-size:1.08rem;margin:.35rem 0 0">Connectome-constrained dopamine pathway & neural-dynamics experimental workbench</p>
-<p class="small-muted" style="margin:.45rem 0 0">Load → select a circuit → stimulate nodes → perturb DA-labelled connections → inspect downstream responses</p></div>
+<p style="font-size:1.08rem;margin:.35rem 0 0">Preclinical research console · connectome-constrained neural dynamics</p>
+<p class="small-muted" style="margin:.45rem 0 0">Study setup → select pathway → define a computational perturbation → quantify downstream network responses</p></div>
 """, unsafe_allow_html=True)
 st.warning("Exploratory in-silico research environment. DA-labelled edges are connectome annotations, not measured dopamine release. The DA multiplier is dimensionless—not concentration, receptor occupancy, drug dose or a clinical intervention. Simulated activity is not observed fly behaviour or a Parkinson's disease prediction.")
 
@@ -249,8 +249,9 @@ st.session_state["active_circuit_summary"] = {
 
 
 with experiment_tab:
-    st.subheader("Interactive perturbation experiment")
-    st.write("Choose a DA-associated source node, apply a time-windowed input drive, and compare downstream network dynamics under baseline and perturbed DA-edge settings.")
+    st.subheader("Pathway perturbation study")
+    st.write("Configure a reference condition, select a DA-labelled source pathway, apply a model-only perturbation, and inspect the downstream network response.")
+    st.info("Interpretation boundary: 'block' means setting the selected DA-labelled matrix contribution to zero; 'increase' scales its model contribution. Neither operation simulates dopamine release, concentration, receptor occupancy, a drug, or a clinical intervention.")
     candidate_sources=da_sources if da_sources else nodes
     source_pick=st.selectbox("Choose a starting point in the pathway",candidate_sources,index=0,
         help="Choose a neuron that appears as the source of a DA-labelled edge in your uploaded dataset.")
@@ -266,17 +267,21 @@ with experiment_tab:
         source_rows=da_edges[da_edges.source.astype(str)==str(source_pick)]
         st.caption(f"Selected source has {source_rows.target.nunique()} distinct DA-labelled target nodes in this edge export.")
 
-    st.markdown("#### Guided experiment setup")
+    st.markdown("#### Study condition")
     preset_labels = {
-        "Explore the recorded pathway": 1.0,
-        "Test a lower pathway influence": 0.5,
-        "Test a higher pathway influence": 1.5,
-        "Switch off the DA-labelled model term": 0.0,
+        "Reference · selected pathway unchanged": 1.0,
+        "Reduced · lower model contribution": 0.5,
+        "Blocked · selected pathway contribution off": 0.0,
+        "Increased · higher model contribution": 1.5,
     }
-    preset = st.selectbox("What would you like to explore?", list(preset_labels),
-        help="These are abstract model scenarios, not medication or treatment settings.")
-    st.caption("You can adjust every setting below. The pathway influence control changes a mathematical model parameter only.")
-    st.markdown("#### Experiment controls")
+    preset = st.selectbox("Select computational condition", list(preset_labels),
+        help="These are in-silico sensitivity scenarios. They are not drug, treatment or dopamine-release settings.")
+    da_multiplier = st.slider("Selected pathway contribution factor", 0.0, 2.0,
+        float(preset_labels[preset]), 0.05,
+        help="0 = remove the selected source's DA-labelled matrix contribution; 1 = reference; above 1 = increase its mathematical contribution.")
+    selected_source_rows = da_edges[da_edges.source.astype(str) == str(source_pick)]
+    st.caption(f"Pathway selected: {source_pick} → {selected_source_rows.target.nunique()} distinct recorded DA-labelled targets · {len(selected_source_rows)} edge records.")
+    st.markdown("#### Simulation protocol")
     c1,c2,c3=st.columns(3)
     with c1:
         duration=st.slider("Duration (ms)",100,1500,400,50)
@@ -288,9 +293,7 @@ with experiment_tab:
         noise=st.slider("Noise standard deviation",0.0,2.0,0.15,0.05)
     with c3:
         syn_gain=st.slider("Fast synaptic gain",0.0,0.10,0.015,0.001,format="%.3f")
-        da_multiplier=st.slider("Pathway influence in the second scenario",0.0,2.0,float(preset_labels[preset]),0.05,
-            help="1.0 = reference model setting; 0 = remove this model term; values above 1 increase its mathematical influence.")
-        da_gain=st.slider("Overall modulatory gain",0.0,3.0,1.0,0.1,
+        da_gain=st.slider("DA-term model gain",0.0,3.0,1.0,0.1,
             help="A dimensionless model setting; not dopamine concentration or receptor activity.")
     seed=int(st.number_input("Matched random seed",0,999999,7))
     plasticity=st.checkbox("Enable exploratory STDP-inspired weight updates",False)
@@ -304,13 +307,23 @@ with experiment_tab:
         cfg=LIFConfig(duration_ms=float(duration),external_current=float(external),noise_std=float(noise),
             synaptic_gain=float(syn_gain),dopamine_multiplier=1.0,dopamine_gain=float(da_gain),
             seed=seed,plasticity=plasticity,learning_rate=float(learning_rate))
-        with st.spinner("Running matched sparse-network simulations..."):
+        # Isolate the selected source neuron's DA-labelled outgoing row. Other DA-labelled
+        # connections remain unchanged, so this is a pathway-specific matrix perturbation.
+        source_idx = node_to_idx.get(str(source_pick))
+        if source_idx is not None:
+            source_selector = __import__("scipy.sparse", fromlist=["diags"]).diags(
+                [1.0 if i == source_idx else 0.0 for i in range(len(nodes))], format="csr")
+            selected_path_da = source_selector @ active_da_matrix
+        else:
+            selected_path_da = active_da_matrix * 0.0
+        other_da = active_da_matrix - selected_path_da
+        scenario_da_matrix = other_da + selected_path_da * float(da_multiplier)
+        with st.spinner("Running matched reference and pathway-perturbation simulations..."):
             unperturbed=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,0.0,stim_start,stim_end_effective)
             stimulated_base=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
-            pert_cfg=LIFConfig(**{**cfg.__dict__,"dopamine_multiplier":float(da_multiplier)})
-            perturbed=run_lif(active_fast_matrix,active_da_matrix,pert_cfg,stim_indices,stimulus,stim_start,stim_end_effective)
+            perturbed=run_lif(active_fast_matrix,scenario_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
         st.session_state["experiment"]={"unperturbed":unperturbed,"baseline":stimulated_base,"perturbed":perturbed,
-            "stimulated_nodes":stimulated_nodes,"source_pick":source_pick,"settings":{
+            "stimulated_nodes":stimulated_nodes,"source_pick":source_pick,"pathway_targets":selected_source_rows.target.astype(str).drop_duplicates().tolist(),"settings":{
             "duration_ms":duration,"background_current":external,"stimulus_amplitude":stimulus,
             "stimulus_start_ms":stim_start,"stimulus_end_ms":stim_end_effective,"noise_std":noise,
             "synaptic_gain":syn_gain,"da_multiplier":da_multiplier,"da_gain":da_gain,
@@ -320,7 +333,9 @@ with experiment_tab:
     if exp:
         unperturbed=exp["unperturbed"]; baseline=exp["baseline"]; perturbed=exp["perturbed"]
         st.divider()
-        st.subheader("Live experiment readout")
+        st.subheader("Downstream response assessment")
+        st.caption(f"Reference condition versus {exp['settings']['da_multiplier']:.2f}× contribution from selected source {exp['source_pick']}; all other DA-labelled source rows remain at reference contribution.")
+        st.subheader("Network-level summary")
         k1,k2,k3,k4=st.columns(4)
         k1.metric("Mean rate · stimulated baseline",f"{baseline['mean_rate']:.2f} Hz")
         k2.metric("Mean rate · DA perturbed",f"{perturbed['mean_rate']:.2f} Hz",f"{perturbed['mean_rate']-baseline['mean_rate']:+.2f} Hz")
@@ -329,7 +344,7 @@ with experiment_tab:
         compare=pd.DataFrame([
           {"Scenario":"No node pulse · DA × 1.0","Mean rate (Hz)":unperturbed["mean_rate"],"Active fraction":unperturbed["active_fraction"],"Total spikes":unperturbed["total_spikes"]},
           {"Scenario":"Node pulse · DA × 1.0","Mean rate (Hz)":baseline["mean_rate"],"Active fraction":baseline["active_fraction"],"Total spikes":baseline["total_spikes"]},
-          {"Scenario":f"Node pulse · DA × {exp['settings']['da_multiplier']:.2f}","Mean rate (Hz)":perturbed["mean_rate"],"Active fraction":perturbed["active_fraction"],"Total spikes":perturbed["total_spikes"]}])
+          {"Scenario":f"Selected pathway × {exp['settings']['da_multiplier']:.2f}","Mean rate (Hz)":perturbed["mean_rate"],"Active fraction":perturbed["active_fraction"],"Total spikes":perturbed["total_spikes"]}])
         st.dataframe(compare,use_container_width=True,hide_index=True)
         fig=go.Figure()
         fig.add_trace(go.Histogram(x=baseline["rates"],name="Stimulated baseline",opacity=.6))
@@ -372,7 +387,7 @@ with experiment_tab:
         st.download_button("Download scenario metrics",compare.to_csv(index=False).encode(),file_name="dopafly_scenario_metrics.csv",mime="text/csv")
         manifest={"project":"DopaFly","nodes_modelled":len(nodes),"edges_modelled":len(working_edges),"da_edges_modelled":int(active_da_mask.sum()),
             "stimulated_nodes":exp["stimulated_nodes"],"settings":exp["settings"],
-            "interpretation":"exploratory simulated neural dynamics; not a validated behavioural or disease prediction"}
+            "perturbation_scope":"selected source neuron's DA-labelled outgoing matrix row only; other DA-labelled rows unchanged","interpretation":"exploratory simulated neural dynamics; not a validated behavioural or disease prediction; model scaling is not dopamine release or pharmacology"}
         st.download_button("Download experiment manifest",json.dumps(manifest,indent=2).encode(),file_name="dopafly_experiment_manifest.json",mime="application/json")
 
 with pathway_tab:
