@@ -78,36 +78,123 @@ studio, experiment_tab, pathway_tab, sweep_tab, methods_tab = st.tabs([
 ])
 
 with studio:
-    st.subheader("Visual circuit editor")
-    st.write("Select an observed connection, then create a separate hypothetical model version. The source CSV is never modified.")
-    st.info("This is a dry-lab hypothesis-testing environment intended to help prioritise questions and reduce unnecessary animal experiments—not a validated replacement for preclinical studies.")
-    edge_labels = [
-        f"{i} · {row.source} → {row.target} · {row.transmitter} · {row.neuropil}"
+    st.subheader("Interactive connectome graph")
+    st.write("Search across every neuron in the loaded model, inspect its one-hop neighbourhood, and select nodes or connections directly on the graph.")
+    st.info("Graph selection changes the experimental node selection. Connection edits are applied to a separate working copy; the uploaded observations are not changed.")
+
+    graph_col, control_col = st.columns([2.2, 1])
+    with control_col:
+        focus_node = st.selectbox("Search / choose any neuron ID", nodes, key="studio_focus_node",
+            help="This searchable selector contains all neuron IDs included in the current model, not only the first few.")
+        direction = st.radio("Connections to display", ["Both directions", "Outgoing", "Incoming"], horizontal=False, key="studio_direction")
+        graph_tx = st.selectbox("Transmitter filter", ["All"] + sorted(edges.transmitter.astype(str).unique().tolist()), key="studio_graph_tx")
+        graph_edge_limit = st.slider("Maximum connection records", 25, 500, 200, 25, key="studio_edge_limit")
+        st.caption(f"Available neuron IDs: {len(nodes):,}. The graph shows the selected neuron's one-hop neighbourhood, subject to the edge limit.")
+
+    local = edges.copy()
+    local["edge_id"] = local.index.astype(int)
+    if graph_tx != "All":
+        local = local[local.transmitter.astype(str) == graph_tx]
+    if direction == "Outgoing":
+        local = local[local.source.astype(str) == str(focus_node)]
+    elif direction == "Incoming":
+        local = local[local.target.astype(str) == str(focus_node)]
+    else:
+        local = local[(local.source.astype(str) == str(focus_node)) | (local.target.astype(str) == str(focus_node))]
+    local = local.sort_values("weight", ascending=False).head(int(graph_edge_limit))
+
+    graph_nodes = sorted(set(local.source.astype(str)) | set(local.target.astype(str)) | {str(focus_node)})
+    # Deterministic circular layout keeps the graph usable without an extra graph-layout dependency.
+    positions = {str(focus_node): (0.0, 0.0)}
+    neighbours = [n for n in graph_nodes if n != str(focus_node)]
+    for j, nid in enumerate(neighbours):
+        angle = 2 * np.pi * j / max(1, len(neighbours))
+        positions[nid] = (1.0 * np.cos(angle), 1.0 * np.sin(angle))
+
+    edge_x, edge_y, mid_x, mid_y, mid_custom, mid_hover = [], [], [], [], [], []
+    for edge_id, er in local.iterrows():
+        s, t = str(er.source), str(er.target)
+        if s not in positions or t not in positions:
+            continue
+        x0, y0 = positions[s]; x1, y1 = positions[t]
+        edge_x += [x0, x1, None]; edge_y += [y0, y1, None]
+        mid_x.append((x0 + x1) / 2); mid_y.append((y0 + y1) / 2)
+        mid_custom.append(f"EDGE:{int(edge_id)}")
+        mid_hover.append(f"Edge {edge_id}: {s} → {t}<br>{er.transmitter} · weight {float(er.weight):.4g}<br>Click/select midpoint to edit")
+    graph = go.Figure()
+    graph.add_trace(go.Scatter(x=edge_x, y=edge_y, mode="lines",
+        line=dict(width=1.2, color="#91a0b5"), hoverinfo="skip", name="Observed connections"))
+    graph.add_trace(go.Scatter(x=mid_x, y=mid_y, mode="markers",
+        marker=dict(size=10, color="#d99a43", opacity=0.01, line=dict(width=0)),
+        customdata=mid_custom, text=mid_hover, hovertemplate="%{text}<extra></extra>",
+        name="Select connection"))
+    node_custom = [f"NODE:{n}" for n in graph_nodes]
+    graph.add_trace(go.Scatter(x=[positions[n][0] for n in graph_nodes],
+        y=[positions[n][1] for n in graph_nodes], mode="markers+text",
+        text=graph_nodes, textposition="top center",
+        marker=dict(size=[25 if n == str(focus_node) else 15 for n in graph_nodes],
+            color=["#e09b45" if n == str(focus_node) else "#438fc2" for n in graph_nodes],
+            line=dict(width=1, color="white")),
+        customdata=node_custom, hovertemplate="Neuron ID: %{text}<extra></extra>",
+        name="Neuron nodes"))
+    graph.update_layout(title=f"One-hop network around neuron {focus_node} · {len(local)} displayed edge records",
+        xaxis=dict(visible=False), yaxis=dict(visible=False), height=620,
+        margin=dict(l=10, r=10, t=55, b=10), showlegend=True,
+        clickmode="event+select", dragmode="lasso")
+    with graph_col:
+        st.caption("Blue = neuron · orange = selected focus neuron · faint orange midpoint = selectable connection. Use box/lasso selection.")
+        selected_graph = st.plotly_chart(graph, use_container_width=True, key="studio_network_graph",
+            on_select="rerun", selection_mode=("points",))
+    selected_nodes_from_graph, selected_edge_ids = [], []
+    try:
+        for point in selected_graph.selection.points:
+            custom = str(point.get("customdata", ""))
+            if custom.startswith("NODE:"):
+                selected_nodes_from_graph.append(custom.split(":", 1)[1])
+            elif custom.startswith("EDGE:"):
+                selected_edge_ids.append(int(custom.split(":", 1)[1]))
+    except Exception:
+        pass
+    if selected_nodes_from_graph:
+        st.session_state["visual_selected_nodes"] = list(dict.fromkeys(selected_nodes_from_graph))
+        st.success(f"Selected {len(set(selected_nodes_from_graph))} neuron(s) from the graph. They will be available in the Experiment bench.")
+    if selected_edge_ids:
+        st.session_state["studio_edge"] = int(selected_edge_ids[0])
+        st.info(f"Selected connection record {selected_edge_ids[0]}. Its details are shown below.")
+
+    st.divider()
+    st.subheader("Edit a connection")
+    edge_options = [
+        f"{int(i)} · {row.source} → {row.target} · {row.transmitter} · {row.neuropil}"
         for i, row in edges.iterrows()
     ]
-    chosen_label = st.selectbox("Choose an observed connection", edge_labels, key="studio_edge")
+    current_edge = st.session_state.get("studio_edge", edge_options[0])
+    if isinstance(current_edge, int):
+        current_edge = next((label for label in edge_options if label.startswith(f"{current_edge} · ")), edge_options[0])
+    chosen_label = st.selectbox("Search all observed connection records", edge_options,
+        index=edge_options.index(current_edge) if current_edge in edge_options else 0, key="studio_edge")
     chosen_i = int(chosen_label.split(" · ", 1)[0])
-    selected_edge = edges.iloc[chosen_i]
-    st.markdown("#### Selected connection")
-    a,b,c = st.columns(3)
+    selected_edge = edges.loc[chosen_i]
+    a, b, c = st.columns(3)
     a.metric("From neuron", str(selected_edge.source))
     b.metric("To neuron", str(selected_edge.target))
-    c.metric("Recorded annotation", str(selected_edge.transmitter))
+    c.metric("Transmitter annotation", str(selected_edge.transmitter))
     st.caption(f"Neuropil: {selected_edge.neuropil} · Uploaded weight: {float(selected_edge.weight):.4g}")
     edit = st.session_state["circuit_edge_edits"].get(chosen_i, {"enabled": True, "weight": float(selected_edge.weight)})
-    x,y = st.columns(2)
+    x, y = st.columns(2)
     with x:
-        edited_enabled = st.checkbox("Include this edge in the experimental model", value=bool(edit["enabled"]), key=f"edge_enabled_{chosen_i}")
+        edited_enabled = st.checkbox("Include connection in experimental model", value=bool(edit["enabled"]), key=f"edge_enabled_{chosen_i}")
     with y:
         edited_weight = st.number_input("Experimental model weight", min_value=0.0, max_value=1000000.0,
             value=float(edit["weight"]), step=0.1, key=f"edge_weight_{chosen_i}")
-    if st.button("Apply edit to experimental copy", key="apply_edge_edit"):
+    if st.button("Apply connection edit", key="apply_edge_edit"):
         st.session_state["circuit_edge_edits"][chosen_i] = {"enabled": edited_enabled, "weight": edited_weight}
-        st.success("Experimental copy updated. Uploaded observation remains unchanged.")
+        st.success("Experimental copy updated.")
         st.rerun()
+
     st.divider()
-    st.markdown("#### Add a hypothetical connection")
-    left,right = st.columns(2)
+    st.subheader("Add a hypothetical connection")
+    left, right = st.columns(2)
     with left:
         new_source = st.selectbox("Presynaptic neuron", nodes, key="hyp_source")
         new_target = st.selectbox("Postsynaptic neuron", nodes, key="hyp_target")
@@ -116,24 +203,23 @@ with studio:
         new_weight = st.number_input("Hypothetical weight", min_value=0.0, max_value=1000000.0, value=1.0, step=0.1, key="hyp_weight")
     if st.button("Add hypothetical connection", key="add_hyp_edge"):
         if new_source == new_target:
-            st.error("Choose two different neurons for this hypothetical connection.")
+            st.error("Choose two different neurons.")
         else:
             st.session_state["hypothetical_edges"].append({
                 "source": str(new_source), "target": str(new_target), "weight": float(new_weight),
                 "neuropil": "Hypothetical", "transmitter": str(new_tx), "provenance": "HYPOTHETICAL"
             })
-            st.success("Hypothetical edge added to the experimental copy.")
+            st.success("Hypothetical connection added to the experimental copy.")
             st.rerun()
     if st.session_state["hypothetical_edges"]:
-        st.markdown("#### Hypothetical connections in this model version")
         st.dataframe(pd.DataFrame(st.session_state["hypothetical_edges"]), use_container_width=True, hide_index=True)
-        if st.button("Clear all hypothetical connections", key="clear_hyp_edges"):
+        if st.button("Clear hypothetical connections", key="clear_hyp_edges"):
             st.session_state["hypothetical_edges"] = []
             st.rerun()
     if st.button("Reset all circuit edits", key="reset_circuit"):
         st.session_state["circuit_edge_edits"] = {}
         st.session_state["hypothetical_edges"] = []
-        st.success("Experimental copy reset to uploaded connectome.")
+        st.success("Experimental copy reset.")
         st.rerun()
 
 # Build model matrices from an editable overlay while retaining provenance.
@@ -217,9 +303,9 @@ with experiment_tab:
             seed=seed,plasticity=plasticity,learning_rate=float(learning_rate))
         with st.spinner("Running matched sparse-network simulations..."):
             unperturbed=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,0.0,stim_start,stim_end_effective)
-            stimulated_base=run_lif(fast_matrix,da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
+            stimulated_base=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
             pert_cfg=LIFConfig(**{**cfg.__dict__,"dopamine_multiplier":float(da_multiplier)})
-            perturbed=run_lif(fast_matrix,da_matrix,pert_cfg,stim_indices,stimulus,stim_start,stim_end_effective)
+            perturbed=run_lif(active_fast_matrix,active_da_matrix,pert_cfg,stim_indices,stimulus,stim_start,stim_end_effective)
         st.session_state["experiment"]={"unperturbed":unperturbed,"baseline":stimulated_base,"perturbed":perturbed,
             "stimulated_nodes":stimulated_nodes,"source_pick":source_pick,"settings":{
             "duration_ms":duration,"background_current":external,"stimulus_amplitude":stimulus,
@@ -371,7 +457,7 @@ with sweep_tab:
             rows=[]
             with st.spinner(f"Running {len(sweep_values)} parameter settings..."):
                 for mult in sorted(sweep_values):
-                    result=run_lif(fast_matrix,da_matrix,LIFConfig(**{**cfg.__dict__,"dopamine_multiplier":float(mult)}),
+                    result=run_lif(active_fast_matrix,active_da_matrix,LIFConfig(**{**cfg.__dict__,"dopamine_multiplier":float(mult)}),
                         idxs,sweep_amp,sweep_start,min(sweep_duration,max(sweep_start+1,sweep_end)))
                     rows.append({"DA multiplier":mult,"Mean firing rate (Hz)":result["mean_rate"],"Active fraction":result["active_fraction"],"Total spikes":result["total_spikes"]})
             st.session_state["sweep_results"]=pd.DataFrame(rows)
