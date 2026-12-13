@@ -8,15 +8,13 @@ import scipy.sparse as sp
 
 @dataclass
 class LIFConfig:
-    duration_ms: float = 300.0
+    duration_ms: float = 1000.0
     dt_ms: float = 1.0
-
     external_current: float = 18.0
     noise_std: float = 0.15
 
     synaptic_gain: float = 0.015
-
-    dopamine_multiplier: float = 0.7
+    dopamine_multiplier: float = 1.0
     dopamine_gain: float = 1.0
     dopamine_sign: float = 1.0
 
@@ -28,7 +26,6 @@ class LIFConfig:
     leak_mv: float = -65.0
 
     refractory_ms: float = 2.0
-
     seed: int = 7
 
     plasticity: bool = False
@@ -36,41 +33,27 @@ class LIFConfig:
     weight_min: float = 0.0
     weight_max: float = 5.0
 
-    # Matrix orientation:
-    # post_by_pre: rows=postsynaptic, columns=presynaptic
-    # pre_by_post: rows=presynaptic, columns=postsynaptic
-    matrix_orientation: str = "post_by_pre"
-
     def validate(self):
         if self.duration_ms <= 0 or self.dt_ms <= 0:
-            raise ValueError("Duration and timestep must be positive.")
+            raise ValueError("Duration and dt must be positive.")
 
         if self.tau_m_ms <= 0 or self.tau_syn_ms <= 0:
             raise ValueError("Time constants must be positive.")
 
         if self.dt_ms > self.tau_m_ms:
-            raise ValueError("dt_ms should not exceed tau_m_ms.")
+            raise ValueError("dt must not exceed tau_m_ms.")
 
         if self.noise_std < 0 or self.synaptic_gain < 0:
-            raise ValueError("Noise and gain cannot be negative.")
+            raise ValueError("Noise and synaptic gain cannot be negative.")
 
         if not 0 <= self.dopamine_multiplier <= 2:
             raise ValueError("DA multiplier must be between 0 and 2.")
 
+        if self.dopamine_gain < 0:
+            raise ValueError("Dopamine gain cannot be negative.")
+
         if self.weight_min > self.weight_max:
-            raise ValueError("weight_min cannot exceed weight_max.")
-
-        if self.matrix_orientation not in (
-            "post_by_pre", "pre_by_post"
-        ):
-            raise ValueError("Invalid matrix_orientation.")
-
-
-def _synaptic_input(matrix, trace, orientation):
-    if orientation == "post_by_pre":
-        return np.asarray(matrix @ trace).ravel()
-
-    return np.asarray(matrix.T @ trace).ravel()
+            raise ValueError("Invalid weight limits.")
 
 
 def run_lif(
@@ -82,59 +65,77 @@ def run_lif(
     stimulus_start_ms=0.0,
     stimulus_end_ms=None,
 ):
+    """
+    Connectome-constrained LIF network.
+
+    Matrix convention:
+        rows = postsynaptic neurons
+        columns = presynaptic neurons
+
+    Dopamine multiplier:
+        1.0 = reference model
+        0.5 = 50% of reference DA modulation
+        0.0 = no DA-mediated current
+
+    This is an exploratory simplified model, not a
+    receptor-specific biological simulation.
+    """
+
     config.validate()
 
     if fast_matrix.shape != da_matrix.shape:
-        raise ValueError("Fast and DA matrices must have identical shapes.")
+        raise ValueError("Fast and DA matrices must have equal shapes.")
 
     if fast_matrix.shape[0] != fast_matrix.shape[1]:
         raise ValueError("Connectivity matrices must be square.")
 
+    fast = fast_matrix.copy().tocsr().astype(float)
+    da = da_matrix.copy().tocsr().astype(float)
+
+    n = fast.shape[0]
+    dt = config.dt_ms
+    steps = max(1, int(round(config.duration_ms / dt)))
+
     rng = np.random.default_rng(config.seed)
 
-    n = fast_matrix.shape[0]
-    dt = config.dt_ms
+    voltage = np.full(n, config.leak_mv, dtype=float)
+    refractory = np.zeros(n, dtype=int)
 
-    steps = max(
-        1, int(round(config.duration_ms / dt))
-    )
-
-    fast = fast_matrix.copy().tocsr().astype(np.float64)
-    da = da_matrix.copy().tocsr().astype(np.float64)
-
-    # Keep original DA connectivity unchanged.
-    plastic_fast = fast.copy()
-    plastic_da = da.copy()
-
-    voltage = np.full(
-        n, config.leak_mv, dtype=np.float64
-    )
-
-    refractory = np.zeros(n, dtype=np.int32)
-
-    fast_trace = np.zeros(n, dtype=np.float64)
-    da_trace = np.zeros(n, dtype=np.float64)
+    fast_trace = np.zeros(n, dtype=float)
+    da_trace = np.zeros(n, dtype=float)
 
     spikes = np.zeros((steps, n), dtype=np.uint8)
-    voltage_hist = np.zeros(
-        (steps, n), dtype=np.float32
-    )
+    voltage_history = np.zeros((steps, n), dtype=np.float32)
 
-    fast_alpha = np.exp(-dt / config.tau_syn_ms)
-    da_alpha = np.exp(-dt / (config.tau_syn_ms * 3.0))
+    fast_decay = np.exp(-dt / config.tau_syn_ms)
+    da_decay = np.exp(-dt / (config.tau_syn_ms * 3.0))
 
     alpha_m = dt / config.tau_m_ms
-
     refractory_steps = max(
         1, int(round(config.refractory_ms / dt))
     )
 
-    # Plasticity traces.
-    pre_trace = np.zeros(n, dtype=np.float64)
-    post_trace = np.zeros(n, dtype=np.float64)
+    # Stimulus configuration.
+    stimulus_mask = np.zeros(n, dtype=bool)
 
-    pre_decay = np.exp(-dt / 20.0)
-    post_decay = np.exp(-dt / 20.0)
+    if stimulus_indices is not None:
+        indices = np.asarray(list(stimulus_indices), dtype=int)
+        indices = indices[(indices >= 0) & (indices < n)]
+        stimulus_mask[indices] = True
+
+    stim_start = max(
+        0, int(round(stimulus_start_ms / dt))
+    )
+
+    stim_end = (
+        steps
+        if stimulus_end_ms is None
+        else min(steps, int(round(stimulus_end_ms / dt)))
+    )
+
+    # Plasticity setup.
+    plastic_fast = fast.copy()
+    plastic_da = da.copy()
 
     fcoo = plastic_fast.tocoo()
     dcoo = plastic_da.tocoo()
@@ -145,34 +146,13 @@ def run_lif(
     fv = fcoo.data.copy()
     dv = dcoo.data.copy()
 
-    plasticity_trace = []
+    pre_trace = np.zeros(n, dtype=float)
+    post_trace = np.zeros(n, dtype=float)
 
-    # Stimulus configuration.
-    stimulus_mask = np.zeros(n, dtype=bool)
+    pre_decay = np.exp(-dt / 20.0)
+    post_decay = np.exp(-dt / 20.0)
 
-    if stimulus_indices is not None:
-        valid_idx = np.asarray(
-            list(stimulus_indices), dtype=int
-        )
-
-        valid_idx = valid_idx[
-            (valid_idx >= 0) & (valid_idx < n)
-        ]
-
-        stimulus_mask[valid_idx] = True
-
-    stim_start = max(
-        0, int(round(stimulus_start_ms / dt))
-    )
-
-    stim_end = (
-        steps
-        if stimulus_end_ms is None
-        else min(
-            steps,
-            int(round(stimulus_end_ms / dt))
-        )
-    )
+    plasticity_history = []
 
     # Diagnostics.
     da_activity_history = np.zeros(steps)
@@ -181,33 +161,29 @@ def run_lif(
 
     for t in range(steps):
 
-        fast_trace *= fast_alpha
-        da_trace *= da_alpha
+        fast_trace *= fast_decay
+        da_trace *= da_decay
 
-        # Apply correct connectivity orientation.
-        fast_current = _synaptic_input(
-            plastic_fast,
-            fast_trace,
-            config.matrix_orientation
-        )
+        # Matrices are post-by-pre: do NOT transpose.
+        fast_current = np.asarray(
+            plastic_fast @ fast_trace
+        ).ravel()
 
-        da_current_raw = _synaptic_input(
-            plastic_da,
-            da_trace,
-            config.matrix_orientation
-        )
+        da_activity = np.asarray(
+            plastic_da @ da_trace
+        ).ravel()
 
-        # DA modulation is applied independently
-        # of the underlying connectivity matrix.
+        # Apply dopamine perturbation independently
+        # of the original connectivity matrix.
         da_current = (
             config.dopamine_multiplier
             * config.dopamine_gain
             * config.dopamine_sign
-            * da_current_raw
+            * da_activity
         )
 
         da_activity_history[t] = np.mean(
-            np.abs(da_current_raw)
+            np.abs(da_activity)
         )
 
         da_current_history[t] = np.mean(
@@ -224,25 +200,21 @@ def run_lif(
             else np.zeros(n)
         )
 
-        active = refractory <= 0
+        stimulus = np.zeros(n, dtype=float)
 
-        stimulus = np.zeros(n, dtype=np.float64)
-
-        if (
-            stim_start <= t < stim_end
-            and np.any(stimulus_mask)
-        ):
+        if stim_start <= t < stim_end and np.any(stimulus_mask):
             stimulus[stimulus_mask] = stimulus_amplitude
 
         total_current = (
             config.external_current
             + stimulus
             + config.synaptic_gain * fast_current
-            + config.synaptic_gain * da_current
+            + da_current
             + noise
         )
 
-        # LIF membrane integration.
+        active = refractory <= 0
+
         voltage[active] += (
             -(voltage[active] - config.leak_mv)
             + total_current[active]
@@ -260,82 +232,74 @@ def run_lif(
         voltage[fired] = config.reset_mv
         refractory[fired] = refractory_steps
 
-        # Update synaptic traces.
         fast_trace[fired] += 1.0
         da_trace[fired] += 1.0
 
-        voltage_hist[t] = voltage
+        voltage_history[t] = voltage
 
-        # Optional plasticity.
-        if config.plasticity and np.any(fired):
+        # Optional simplified STDP.
+        if config.plasticity:
 
             pre_trace *= pre_decay
             post_trace *= post_decay
 
-            if fr.size:
-                delta = config.learning_rate * (
-                    pre_trace[fr] * fired[fc]
-                    - post_trace[fc] * fired[fr]
-                )
+            if np.any(fired):
 
-                signs = np.sign(fv)
+                if fr.size:
+                    delta = config.learning_rate * (
+                        pre_trace[fr] * fired[fc]
+                        - post_trace[fc] * fired[fr]
+                    )
 
-                magnitudes = np.clip(
-                    np.abs(fv) + delta,
-                    config.weight_min,
-                    config.weight_max
-                )
+                    sign = np.sign(fv)
 
-                fv = signs * magnitudes
+                    fv = sign * np.clip(
+                        np.abs(fv) + delta,
+                        config.weight_min,
+                        config.weight_max
+                    )
 
-            if dr.size:
-                delta_da = config.learning_rate * (
-                    pre_trace[dr] * fired[dc]
-                    - post_trace[dc] * fired[dr]
-                )
+                if dr.size:
+                    delta_da = config.learning_rate * (
+                        pre_trace[dr] * fired[dc]
+                        - post_trace[dc] * fired[dr]
+                    )
 
-                dv = np.sign(dv) * np.clip(
-                    np.abs(dv)
-                    + config.dopamine_multiplier
-                    * config.dopamine_gain
-                    * delta_da,
-                    config.weight_min,
-                    config.weight_max
-                )
+                    sign_da = np.sign(dv)
 
-            pre_trace[fired] += 1.0
-            post_trace[fired] += 1.0
+                    dv = sign_da * np.clip(
+                        np.abs(dv)
+                        + config.learning_rate
+                        * config.dopamine_multiplier
+                        * delta_da,
+                        config.weight_min,
+                        config.weight_max
+                    )
 
-            plasticity_trace.append({
-                "step": t,
-                "mean_fast_weight": (
-                    float(np.mean(fv))
-                    if fv.size else 0.0
-                ),
-                "mean_da_weight": (
-                    float(np.mean(dv))
-                    if dv.size else 0.0
-                )
-            })
+                pre_trace[fired] += 1.0
+                post_trace[fired] += 1.0
 
-            if fr.size:
-                plastic_fast = sp.coo_matrix(
-                    (fv, (fr, fc)),
-                    shape=(n, n)
-                ).tocsr()
+                if fr.size:
+                    plastic_fast = sp.coo_matrix(
+                        (fv, (fr, fc)),
+                        shape=(n, n)
+                    ).tocsr()
 
-            if dr.size:
-                plastic_da = sp.coo_matrix(
-                    (dv, (dr, dc)),
-                    shape=(n, n)
-                ).tocsr()
+                if dr.size:
+                    plastic_da = sp.coo_matrix(
+                        (dv, (dr, dc)),
+                        shape=(n, n)
+                    ).tocsr()
 
-    # Firing rates.
+                plasticity_history.append({
+                    "step": t,
+                    "mean_fast_weight": float(np.mean(fv)) if fv.size else 0.0,
+                    "mean_da_weight": float(np.mean(dv)) if dv.size else 0.0
+                })
+
     duration_seconds = steps * dt / 1000.0
 
-    rates = (
-        spikes.sum(axis=0) / duration_seconds
-    )
+    neuron_rates = spikes.sum(axis=0) / duration_seconds
 
     population_rate = (
         spikes.sum(axis=1) / n
@@ -343,40 +307,20 @@ def run_lif(
 
     return {
         "spikes": spikes,
-        "voltage": voltage_hist,
-        "rates": rates,
+        "voltage": voltage_history,
+        "rates": neuron_rates,
+        "neuron_rate_hz": neuron_rates,
         "population_rate_hz": population_rate,
         "time_ms": np.arange(steps) * dt,
 
-        "mean_rate": float(np.mean(rates)),
-        "mean_population_rate_hz": float(
-            np.mean(population_rate)
-        ),
-
-        "active_fraction": float(
-            np.mean(rates > 0)
-        ),
-
+        "mean_rate": float(np.mean(neuron_rates)),
+        "mean_population_rate_hz": float(np.mean(population_rate)),
+        "active_fraction": float(np.mean(neuron_rates > 0)),
         "total_spikes": int(spikes.sum()),
 
-        "fast_weights_initial": fast,
-        "da_weights_initial": da,
-        "fast_weights_final": plastic_fast,
-        "da_weights_final": plastic_da,
-
-        "plasticity_trace": plasticity_trace,
-
-        "mean_da_activity": float(
-            np.mean(da_activity_history)
-        ),
-
-        "mean_da_current": float(
-            np.mean(da_current_history)
-        ),
-
-        "mean_fast_current": float(
-            np.mean(fast_current_history)
-        ),
+        "mean_da_activity": float(np.mean(da_activity_history)),
+        "mean_da_current": float(np.mean(da_current_history)),
+        "mean_fast_current": float(np.mean(fast_current_history)),
 
         "da_activity_history": da_activity_history,
         "da_current_history": da_current_history,
@@ -385,10 +329,12 @@ def run_lif(
         "da_matrix_nonzero": int(da.nnz),
         "fast_matrix_nonzero": int(fast.nnz),
 
-        "dopamine_multiplier": float(
-            config.dopamine_multiplier
-        ),
+        "fast_weights_initial": fast,
+        "da_weights_initial": da,
+        "fast_weights_final": plastic_fast,
+        "da_weights_final": plastic_da,
 
+        "plasticity_trace": plasticity_history,
         "config": asdict(config),
     }
 
