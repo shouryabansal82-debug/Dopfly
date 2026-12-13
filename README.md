@@ -54,3 +54,19 @@ Upload a CSV containing source and target identifiers. Supported aliases include
 - Simulated firing rates are not observed locomotion, sleep, learning, disease severity or clinical outcomes.
 
 DopaFly is not a validated Parkinson's disease model, clinical tool, drug-response predictor or replacement for animal experiments. Its 3Rs motivation is computational hypothesis prioritisation; do not claim confirmed animals saved without independent laboratory records. Confirm dataset release, provenance, licensing and annotation semantics before research dissemination.
+
+
+## Circuit Studio and the 3Rs
+
+The researcher-facing **Circuit Studio** creates an editable experimental overlay on the uploaded connectome. Researchers can:
+- Inspect an observed edge and its source, target, transmitter annotation and neuropil.
+- Change its weight in the experimental copy or exclude it from that model run.
+- Add explicitly labelled hypothetical connections between existing nodes.
+- Reset the overlay to the uploaded connectome.
+- Run the existing LIF experiment and parameter sweep using the edited network matrices.
+
+**Data integrity:** the uploaded CSV and observed edge table are not rewritten. Edits are in-memory experimental assumptions, not new biological observations. Hypothetical edges are marked separately from observed-upload edges.
+
+**Ethical purpose:** DopaFly is designed as a dry-lab hypothesis-prioritisation and training environment aligned with the 3Rs—Replacement, Reduction and Refinement. It may help researchers screen computational hypotheses, identify informative conditions and better target follow-up work, potentially reducing unnecessary animal use. It has not been validated to replace all preclinical animal studies or establish that animal use has been avoided. Any claim of replacement or reduction requires independent validation, institutional ethical review and documented evidence.
+
+The current model remains a simplified exploratory LIF network. It does not model receptor-specific dopamine signalling, disease progression, pharmacokinetics, whole-organism physiology or clinical outcomes. A visualised pathway edit is a model assumption, not an intervention performed in a fly or patient.
