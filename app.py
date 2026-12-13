@@ -257,7 +257,10 @@ with experiment_tab:
     default_stim=[source_pick] if source_pick in node_to_idx else []
     if "visual_selected_nodes" in st.session_state:
         default_stim=[x for x in st.session_state["visual_selected_nodes"] if x in node_to_idx] or default_stim
+        # Sync graph selections into the experiment control before the widget is instantiated.
+        st.session_state["experiment_stimulated_nodes"] = default_stim
     stimulated_nodes=st.multiselect("Choose neurons to stimulate",nodes,default=default_stim,
+        key="experiment_stimulated_nodes",
         help="These selected neurons receive an external model input during the time window below.")
     if source_pick in set(da_sources):
         source_rows=da_edges[da_edges.source.astype(str)==str(source_pick)]
