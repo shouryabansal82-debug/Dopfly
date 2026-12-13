@@ -159,8 +159,10 @@ with studio:
         st.session_state["visual_selected_nodes"] = list(dict.fromkeys(selected_nodes_from_graph))
         st.success(f"Selected {len(set(selected_nodes_from_graph))} neuron(s) from the graph. They will be available in the Experiment bench.")
     if selected_edge_ids:
-        st.session_state["studio_edge"] = int(selected_edge_ids[0])
-        st.info(f"Selected connection record {selected_edge_ids[0]}. Its details are shown below.")
+        selected_id = int(selected_edge_ids[0])
+        selected_row = edges.loc[selected_id]
+        st.session_state["studio_edge_selection"] = f"{selected_id} · {selected_row.source} → {selected_row.target} · {selected_row.transmitter} · {selected_row.neuropil}"
+        st.info(f"Selected connection record {selected_id}. Its details are shown below.")
 
     st.divider()
     st.subheader("Edit a connection")
@@ -168,11 +170,9 @@ with studio:
         f"{int(i)} · {row.source} → {row.target} · {row.transmitter} · {row.neuropil}"
         for i, row in edges.iterrows()
     ]
-    current_edge = st.session_state.get("studio_edge", edge_options[0])
-    if isinstance(current_edge, int):
-        current_edge = next((label for label in edge_options if label.startswith(f"{current_edge} · ")), edge_options[0])
+    current_edge = st.session_state.get("studio_edge_selection", edge_options[0])
     chosen_label = st.selectbox("Search all observed connection records", edge_options,
-        index=edge_options.index(current_edge) if current_edge in edge_options else 0, key="studio_edge")
+        index=edge_options.index(current_edge) if current_edge in edge_options else 0, key="studio_edge_selection")
     chosen_i = int(chosen_label.split(" · ", 1)[0])
     selected_edge = edges.loc[chosen_i]
     a, b, c = st.columns(3)
