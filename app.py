@@ -78,8 +78,8 @@ studio, experiment_tab, pathway_tab, sweep_tab, methods_tab = st.tabs([
 ])
 
 with studio:
-    st.subheader("Interactive connectome graph")
-    st.write("Search across every neuron in the loaded model, inspect its one-hop neighbourhood, and select nodes or connections directly on the graph.")
+    st.subheader("Global connectome visualizer")
+    st.write("View up to 1,000 interconnected neurons at once, highlight a neuron, and lasso-select nodes for the experiment bench.")
     st.info("Graph selection changes the experimental node selection. Connection edits are applied to a separate working copy; the uploaded observations are not changed.")
 
     graph_col, control_col = st.columns([2.2, 1])
@@ -91,58 +91,59 @@ with studio:
         graph_edge_limit = st.slider("Maximum connection records", 25, 500, 200, 25, key="studio_edge_limit")
         st.caption(f"Available neuron IDs: {len(nodes):,}. The graph shows the selected neuron's one-hop neighbourhood, subject to the edge limit.")
 
-    local = edges.copy()
-    local["edge_id"] = local.index.astype(int)
+
+    # Global high-connectivity subnetwork, rather than a one-neuron neighbourhood.
+    graph_node_limit = st.slider("Neurons to display", 100, 1000, 1000, 100, key="studio_node_limit")
+    graph_edge_limit = st.slider("Maximum connections to draw", 500, 10000, 6000, 500, key="studio_edge_limit")
+    graph_col, control_col = st.columns([2.2, 1])
+    with control_col:
+        focus_node = st.selectbox("Highlight / search neuron ID", nodes, key="studio_focus_node")
+        graph_tx = st.selectbox("Transmitter filter", ["All"] + sorted(edges.transmitter.astype(str).unique().tolist()), key="studio_graph_tx")
+        st.caption(f"Global view: up to {graph_node_limit:,} neurons.")
+    incident = pd.concat([
+        edges[["source","weight"]].rename(columns={"source":"node"}),
+        edges[["target","weight"]].rename(columns={"target":"node"})
+    ]).groupby("node").weight.sum().sort_values(ascending=False)
+    graph_nodes = incident.head(int(graph_node_limit)).index.astype(str).tolist()
+    node_set = set(graph_nodes)
+    local = edges[edges.source.astype(str).isin(node_set) & edges.target.astype(str).isin(node_set)].copy()
     if graph_tx != "All":
         local = local[local.transmitter.astype(str) == graph_tx]
-    if direction == "Outgoing":
-        local = local[local.source.astype(str) == str(focus_node)]
-    elif direction == "Incoming":
-        local = local[local.target.astype(str) == str(focus_node)]
-    else:
-        local = local[(local.source.astype(str) == str(focus_node)) | (local.target.astype(str) == str(focus_node))]
     local = local.sort_values("weight", ascending=False).head(int(graph_edge_limit))
-
-    graph_nodes = sorted(set(local.source.astype(str)) | set(local.target.astype(str)) | {str(focus_node)})
-    # Deterministic circular layout keeps the graph usable without an extra graph-layout dependency.
-    positions = {str(focus_node): (0.0, 0.0)}
-    neighbours = [n for n in graph_nodes if n != str(focus_node)]
-    for j, nid in enumerate(neighbours):
-        angle = 2 * np.pi * j / max(1, len(neighbours))
-        positions[nid] = (1.0 * np.cos(angle), 1.0 * np.sin(angle))
-
+    positions = {}
+    for j, nid in enumerate(graph_nodes):
+        angle = 2 * np.pi * j / max(1, len(graph_nodes))
+        positions[nid] = (np.cos(angle), np.sin(angle))
     edge_x, edge_y, mid_x, mid_y, mid_custom, mid_hover = [], [], [], [], [], []
     for edge_id, er in local.iterrows():
-        s, t = str(er.source), str(er.target)
-        if s not in positions or t not in positions:
-            continue
-        x0, y0 = positions[s]; x1, y1 = positions[t]
-        edge_x += [x0, x1, None]; edge_y += [y0, y1, None]
-        mid_x.append((x0 + x1) / 2); mid_y.append((y0 + y1) / 2)
+        sid, tid = str(er.source), str(er.target)
+        x0, y0 = positions[sid]
+        x1, y1 = positions[tid]
+        edge_x += [x0, x1, None]
+        edge_y += [y0, y1, None]
+        mid_x.append((x0+x1)/2)
+        mid_y.append((y0+y1)/2)
         mid_custom.append(f"EDGE:{int(edge_id)}")
-        mid_hover.append(f"Edge {edge_id}: {s} → {t}<br>{er.transmitter} · weight {float(er.weight):.4g}<br>Click/select midpoint to edit")
+        mid_hover.append(f"{sid} → {tid}<br>{er.transmitter} · {er.neuropil} · weight {float(er.weight):.3g}")
     graph = go.Figure()
-    graph.add_trace(go.Scatter(x=edge_x, y=edge_y, mode="lines",
-        line=dict(width=1.2, color="#91a0b5"), hoverinfo="skip", name="Observed connections"))
-    graph.add_trace(go.Scatter(x=mid_x, y=mid_y, mode="markers",
-        marker=dict(size=10, color="#d99a43", opacity=0.01, line=dict(width=0)),
-        customdata=mid_custom, text=mid_hover, hovertemplate="%{text}<extra></extra>",
-        name="Select connection"))
-    node_custom = [f"NODE:{n}" for n in graph_nodes]
-    graph.add_trace(go.Scatter(x=[positions[n][0] for n in graph_nodes],
-        y=[positions[n][1] for n in graph_nodes], mode="markers+text",
-        text=graph_nodes, textposition="top center",
-        marker=dict(size=[25 if n == str(focus_node) else 15 for n in graph_nodes],
+    graph.add_trace(go.Scattergl(x=edge_x, y=edge_y, mode="lines",
+        line=dict(width=0.55, color="rgba(130,150,175,0.25)"), hoverinfo="skip", name="Connections"))
+    graph.add_trace(go.Scattergl(x=mid_x, y=mid_y, mode="markers",
+        marker=dict(size=5, color="#d99a43", opacity=0.01), customdata=mid_custom,
+        text=mid_hover, hovertemplate="%{text}<extra></extra>", name="Select connection"))
+    graph.add_trace(go.Scattergl(x=[positions[n][0] for n in graph_nodes],
+        y=[positions[n][1] for n in graph_nodes], mode="markers",
+        marker=dict(size=[9 if n == str(focus_node) else 5 for n in graph_nodes],
             color=["#e09b45" if n == str(focus_node) else "#438fc2" for n in graph_nodes],
-            line=dict(width=1, color="white")),
-        customdata=node_custom, hovertemplate="Neuron ID: %{text}<extra></extra>",
-        name="Neuron nodes"))
-    graph.update_layout(title=f"One-hop network around neuron {focus_node} · {len(local)} displayed edge records",
-        xaxis=dict(visible=False), yaxis=dict(visible=False), height=620,
-        margin=dict(l=10, r=10, t=55, b=10), showlegend=True,
+            opacity=0.9, line=dict(width=0.3, color="white")),
+        customdata=[f"NODE:{n}" for n in graph_nodes], text=graph_nodes,
+        hovertemplate="Neuron %{text}<extra></extra>", name="Neurons"))
+    graph.update_layout(title=f"Global connectome · {len(graph_nodes):,} neurons · {len(local):,} connections",
+        xaxis=dict(visible=False), yaxis=dict(visible=False), height=680,
+        margin=dict(l=5, r=5, t=45, b=5), showlegend=True,
         clickmode="event+select", dragmode="lasso")
     with graph_col:
-        st.caption("Blue = neuron · orange = selected focus neuron · faint orange midpoint = selectable connection. Use box/lasso selection.")
+        st.caption("Blue = neurons; orange = highlighted neuron. Lines = recorded connections. Lasso-select neurons.")
         selected_graph = st.plotly_chart(graph, use_container_width=True, key="studio_network_graph",
             on_select="rerun", selection_mode=("points",))
     selected_nodes_from_graph, selected_edge_ids = [], []
@@ -267,6 +268,13 @@ with experiment_tab:
         source_rows=da_edges[da_edges.source.astype(str)==str(source_pick)]
         st.caption(f"Selected source has {source_rows.target.nunique()} distinct DA-labelled target nodes in this edge export.")
 
+
+    st.markdown("#### Optional region-level suppression")
+    region_options = ["No region suppression"] + sorted(working_edges.neuropil.astype(str).unique().tolist())
+    blocked_region = st.selectbox("Neuropil to suppress in perturbed run", region_options,
+        help="Excludes edge records annotated to this neuropil from the perturbed model copy only. This is a computational scenario, not a biological lesion.")
+    st.caption("The reference run retains all regions; the comparison run omits connections annotated to the selected neuropil.")
+
     st.markdown("#### Study condition")
     preset_labels = {
         "Reference · selected pathway unchanged": 1.0,
@@ -309,25 +317,33 @@ with experiment_tab:
             seed=seed,plasticity=plasticity,learning_rate=float(learning_rate))
         # Isolate the selected source neuron's DA-labelled outgoing row. Other DA-labelled
         # connections remain unchanged, so this is a pathway-specific matrix perturbation.
+        if blocked_region == "No region suppression":
+            pert_fast, pert_da = active_fast_matrix.copy(), active_da_matrix.copy()
+        else:
+            region_copy = working_edges[working_edges.neuropil.astype(str) != str(blocked_region)].copy()
+            rsrc = region_copy.source.map(node_to_idx).to_numpy(dtype=int)
+            rdst = region_copy.target.map(node_to_idx).to_numpy(dtype=int)
+            rw = region_copy.weight.to_numpy(dtype=float)
+            pert_fast, pert_da, _ = edge_matrices(region_copy, rsrc, rdst, rw, len(nodes))
         source_idx = node_to_idx.get(str(source_pick))
         if source_idx is not None:
             source_selector = __import__("scipy.sparse", fromlist=["diags"]).diags(
                 [1.0 if i == source_idx else 0.0 for i in range(len(nodes))], format="csr")
-            selected_path_da = source_selector @ active_da_matrix
+            selected_path_da = source_selector @ pert_da
         else:
-            selected_path_da = active_da_matrix * 0.0
-        other_da = active_da_matrix - selected_path_da
+            selected_path_da = pert_da * 0.0
+        other_da = pert_da - selected_path_da
         scenario_da_matrix = other_da + selected_path_da * float(da_multiplier)
-        with st.spinner("Running matched reference and pathway-perturbation simulations..."):
+        with st.spinner("Running matched reference and perturbed network simulations..."):
             unperturbed=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,0.0,stim_start,stim_end_effective)
             stimulated_base=run_lif(active_fast_matrix,active_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
-            perturbed=run_lif(active_fast_matrix,scenario_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
+            perturbed=run_lif(pert_fast,scenario_da_matrix,cfg,stim_indices,stimulus,stim_start,stim_end_effective)
         st.session_state["experiment"]={"unperturbed":unperturbed,"baseline":stimulated_base,"perturbed":perturbed,
             "stimulated_nodes":stimulated_nodes,"source_pick":source_pick,"pathway_targets":selected_source_rows.target.astype(str).drop_duplicates().tolist(),"settings":{
             "duration_ms":duration,"background_current":external,"stimulus_amplitude":stimulus,
             "stimulus_start_ms":stim_start,"stimulus_end_ms":stim_end_effective,"noise_std":noise,
             "synaptic_gain":syn_gain,"da_multiplier":da_multiplier,"da_gain":da_gain,
-            "seed":seed,"plasticity":plasticity,"learning_rate":learning_rate}}
+            "seed":seed,"plasticity":plasticity,"learning_rate":learning_rate,"blocked_neuropil":blocked_region}}
 
     exp=st.session_state.get("experiment")
     if exp:
