@@ -82,17 +82,7 @@ with studio:
     st.write("View up to 1,000 interconnected neurons at once, highlight a neuron, and lasso-select nodes for the experiment bench.")
     st.info("Graph selection changes the experimental node selection. Connection edits are applied to a separate working copy; the uploaded observations are not changed.")
 
-    graph_col, control_col = st.columns([2.2, 1])
-    with control_col:
-        focus_node = st.selectbox("Search / choose any neuron ID", nodes, key="studio_focus_node",
-            help="This searchable selector contains all neuron IDs included in the current model, not only the first few.")
-        direction = st.radio("Connections to display", ["Both directions", "Outgoing", "Incoming"], horizontal=False, key="studio_direction")
-        graph_tx = st.selectbox("Transmitter filter", ["All"] + sorted(edges.transmitter.astype(str).unique().tolist()), key="studio_graph_tx")
-        graph_edge_limit = st.slider("Maximum connection records", 25, 500, 200, 25, key="studio_edge_limit")
-        st.caption(f"Available neuron IDs: {len(nodes):,}. The graph shows the selected neuron's one-hop neighbourhood, subject to the edge limit.")
 
-
-    # Global high-connectivity subnetwork, rather than a one-neuron neighbourhood.
     graph_node_limit = st.slider("Neurons to display", 100, 1000, 1000, 100, key="studio_node_limit")
     graph_edge_limit = st.slider("Maximum connections to draw", 500, 10000, 6000, 500, key="studio_edge_limit")
     graph_col, control_col = st.columns([2.2, 1])
