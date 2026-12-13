@@ -2,10 +2,26 @@
 from __future__ import annotations
 
 from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 
-from .lif_engine import run_lif, LIFConfig
+from .lif_engine import run_lif
+
+
+def _validate_inputs(nodes, repetitions):
+    if repetitions < 2:
+        raise ValueError("Use at least two repetitions.")
+
+    if len(nodes) == 0:
+        raise ValueError("The connectome contains no neurons.")
+
+
+def _average(runs, key):
+    return np.mean(
+        np.stack([run[key] for run in runs]),
+        axis=0,
+    )
 
 
 def run_paired_experiment(
@@ -17,26 +33,30 @@ def run_paired_experiment(
     repetitions=10,
     baseline_level=1.0,
 ):
-    if repetitions < 2:
-        raise ValueError("Use at least two repetitions.")
+    _validate_inputs(nodes, repetitions)
+
+    if not 0 <= dopamine_level <= 2:
+        raise ValueError("Perturbation multiplier must be between 0 and 2.")
+
+    if not 0 <= baseline_level <= 2:
+        raise ValueError("Baseline multiplier must be between 0 and 2.")
 
     baseline_runs = []
     perturbed_runs = []
 
-    for r in range(repetitions):
-
-        seed = base_cfg.seed + r
+    for repetition in range(repetitions):
+        seed = base_cfg.seed + repetition
 
         baseline_cfg = replace(
             base_cfg,
             seed=seed,
-            dopamine_multiplier=baseline_level
+            dopamine_multiplier=float(baseline_level),
         )
 
         perturbed_cfg = replace(
             base_cfg,
             seed=seed,
-            dopamine_multiplier=dopamine_level
+            dopamine_multiplier=float(dopamine_level),
         )
 
         baseline_runs.append(
@@ -47,25 +67,28 @@ def run_paired_experiment(
             run_lif(A_fast, A_da, perturbed_cfg)
         )
 
-    def average(key, runs):
-        return np.mean(
-            np.stack([run[key] for run in runs]),
-            axis=0
-        )
+    baseline_rates = _average(
+        baseline_runs, "neuron_rate_hz"
+    )
 
-    baseline_rates = average("neuron_rate_hz", baseline_runs)
-    perturbed_rates = average("neuron_rate_hz", perturbed_runs)
+    perturbed_rates = _average(
+        perturbed_runs, "neuron_rate_hz"
+    )
 
     baseline_sd = np.std(
-        np.stack([x["neuron_rate_hz"] for x in baseline_runs]),
+        np.stack([
+            run["neuron_rate_hz"] for run in baseline_runs
+        ]),
         axis=0,
-        ddof=1
+        ddof=1,
     )
 
     perturbed_sd = np.std(
-        np.stack([x["neuron_rate_hz"] for x in perturbed_runs]),
+        np.stack([
+            run["neuron_rate_hz"] for run in perturbed_runs
+        ]),
         axis=0,
-        ddof=1
+        ddof=1,
     )
 
     summary = pd.DataFrame({
@@ -77,11 +100,13 @@ def run_paired_experiment(
         "perturbed_sd_hz": perturbed_sd,
     })
 
-    summary["absolute_change_hz"] = summary["delta_rate_hz"].abs()
+    summary["absolute_change_hz"] = (
+        summary["delta_rate_hz"].abs()
+    )
 
     summary = summary.sort_values(
         "absolute_change_hz",
-        ascending=False
+        ascending=False,
     ).reset_index(drop=True)
 
     return {
@@ -89,18 +114,18 @@ def run_paired_experiment(
         "perturbed_runs": perturbed_runs,
         "summary": summary,
 
-        "baseline_population_rate": average(
-            "population_rate_hz", baseline_runs
+        "baseline_population_rate": _average(
+            baseline_runs, "population_rate_hz"
         ),
 
-        "perturbed_population_rate": average(
-            "population_rate_hz", perturbed_runs
+        "perturbed_population_rate": _average(
+            perturbed_runs, "population_rate_hz"
         ),
 
         "time_ms": baseline_runs[0]["time_ms"],
-        "repetitions": repetitions,
-        "baseline_level": baseline_level,
-        "perturbation_level": dopamine_level,
+        "repetitions": int(repetitions),
+        "baseline_level": float(baseline_level),
+        "perturbation_level": float(dopamine_level),
     }
 
 
@@ -112,60 +137,61 @@ def run_dose_response(
     levels=None,
     repetitions=5,
 ):
-    """
-    Run matched-seed simulations across DA multipliers.
-    Returns a dose-response summary and individual runs.
-    """
+    _validate_inputs(nodes, repetitions)
 
     if levels is None:
         levels = [1.0, 0.8, 0.6, 0.4, 0.2, 0.0]
+
+    levels = [float(level) for level in levels]
+
+    if any(level < 0 or level > 2 for level in levels):
+        raise ValueError("All multipliers must be between 0 and 2.")
 
     rows = []
     all_runs = {}
 
     for level in levels:
-
         runs = []
 
-        for r in range(repetitions):
-
+        for repetition in range(repetitions):
             cfg = replace(
                 base_cfg,
-                seed=base_cfg.seed + r,
-                dopamine_multiplier=float(level)
+                seed=base_cfg.seed + repetition,
+                dopamine_multiplier=level,
             )
 
-            runs.append(
-                run_lif(A_fast, A_da, cfg)
-            )
+            runs.append(run_lif(A_fast, A_da, cfg))
 
-        all_runs[float(level)] = runs
+        all_runs[level] = runs
 
-        rates = [
-            np.mean(x["population_rate_hz"])
-            for x in runs
+        population_rates = [
+            np.mean(run["population_rate_hz"])
+            for run in runs
         ]
 
         da_currents = [
-            x["mean_da_current"] for x in runs
+            run["mean_da_current"] for run in runs
         ]
 
         da_activity = [
-            x["mean_da_activity"] for x in runs
+            run["mean_da_activity"] for run in runs
         ]
 
-        active_fraction = [
-            x["active_fraction"] for x in runs
+        active_fractions = [
+            run["active_fraction"] for run in runs
         ]
 
         rows.append({
-            "dopamine_multiplier": float(level),
-            "mean_population_rate_hz": float(np.mean(rates)),
-            "sd_population_rate_hz": float(np.std(rates, ddof=1))
-                if repetitions > 1 else 0.0,
+            "dopamine_multiplier": level,
+            "mean_population_rate_hz": float(
+                np.mean(population_rates)
+            ),
+            "sd_population_rate_hz": float(
+                np.std(population_rates, ddof=1)
+            ) if repetitions > 1 else 0.0,
             "mean_da_current": float(np.mean(da_currents)),
             "mean_da_activity": float(np.mean(da_activity)),
-            "active_fraction": float(np.mean(active_fraction)),
+            "active_fraction": float(np.mean(active_fractions)),
         })
 
     return {
@@ -175,51 +201,47 @@ def run_dose_response(
 
 
 def synchrony_index(spikes):
-
     if spikes.shape[1] < 2:
         return float("nan")
 
-    x = spikes.astype(float)
-    keep = x.std(axis=0) > 0
+    active_columns = spikes.astype(float)
+    variable = active_columns.std(axis=0) > 0
 
-    if keep.sum() < 2:
+    if variable.sum() < 2:
         return float("nan")
 
-    c = np.corrcoef(x[:, keep].T)
-    values = c[np.triu_indices_from(c, k=1)]
+    correlation = np.corrcoef(
+        active_columns[:, variable].T
+    )
+
+    values = correlation[
+        np.triu_indices_from(correlation, k=1)
+    ]
 
     return float(np.nanmean(values))
 
 
 def experiment_metrics(result):
-
     def calculate(runs):
-
         rows = []
 
         for run in runs:
-
             rows.append({
                 "mean_population_rate_hz": float(
                     np.mean(run["population_rate_hz"])
                 ),
-
                 "population_rate_sd_hz": float(
                     np.std(run["population_rate_hz"])
                 ),
-
                 "active_neurons_fraction": float(
                     run["active_fraction"]
                 ),
-
                 "synchrony_index": synchrony_index(
                     run["spikes"]
                 ),
-
                 "mean_da_current": float(
                     run["mean_da_current"]
                 ),
-
                 "mean_da_activity": float(
                     run["mean_da_activity"]
                 ),
@@ -232,17 +254,20 @@ def experiment_metrics(result):
 
     rows = []
 
-    for col in baseline.columns:
-
+    for column in baseline.columns:
         rows.append({
-            "metric": col,
-            "baseline_mean": baseline[col].mean(),
-            "baseline_sd": baseline[col].std(ddof=1),
-            "perturbed_mean": perturbed[col].mean(),
-            "perturbed_sd": perturbed[col].std(ddof=1),
-            "difference": (
-                perturbed[col].mean() - baseline[col].mean()
-            )
+            "metric": column,
+            "baseline_mean": float(baseline[column].mean()),
+            "baseline_sd": float(baseline[column].std(ddof=1)),
+            "perturbed_mean": float(perturbed[column].mean()),
+            "perturbed_sd": float(perturbed[column].std(ddof=1)),
+            "difference": float(
+                perturbed[column].mean()
+                - baseline[column].mean()
+            ),
         })
 
     return pd.DataFrame(rows)
+
+
+
