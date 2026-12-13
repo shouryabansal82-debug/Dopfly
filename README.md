@@ -25,7 +25,7 @@ The app provides:
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/shouryabansal82-debug/Dopfly/blob/main/notebooks/DopaFly_Colab.ipynb)
 
-The Colab notebook clones the repository, imports the modular backend, asks you to upload the edge CSV, runs a baseline and matched DA-parameter comparison, and exports result files. The Streamlit app currently retains a self-contained implementation; the Colab backend and Streamlit implementation are separate code paths and should be reconciled and regression-tested before treating them as numerically identical.
+The Colab notebook clones the repository, imports the modular backend, asks you to upload the edge CSV, runs a baseline and matched DA-parameter comparison, and exports result files. The Streamlit app and Colab notebook now import the same modular backend. The Streamlit interface adds interactive node-selection and time-windowed stimulation controls; the Colab notebook provides a reproducible notebook workflow. Validate both interfaces with the same uploaded dataset and settings before reporting numerical results.
 
 ## Local execution
 
