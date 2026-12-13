@@ -72,15 +72,28 @@ with tabs[0]:
     st.subheader("Interactive perturbation experiment")
     st.write("Choose a DA-associated source node, apply a time-windowed input drive, and compare downstream network dynamics under baseline and perturbed DA-edge settings.")
     candidate_sources=da_sources if da_sources else nodes
-    source_pick=st.selectbox("Candidate DA-associated source node",candidate_sources,index=0)
+    source_pick=st.selectbox("Choose a starting point in the pathway",candidate_sources,index=0,
+        help="Choose a neuron that appears as the source of a DA-labelled edge in your uploaded dataset.")
     default_stim=[source_pick] if source_pick in node_to_idx else []
-    stimulated_nodes=st.multiselect("Nodes receiving external input",nodes,default=default_stim,
-        help="When a selected node is a source on DA-labelled edges, its simulated spikes can propagate through those recorded outgoing DA edges.")
+    if "visual_selected_nodes" in st.session_state:
+        default_stim=[x for x in st.session_state["visual_selected_nodes"] if x in node_to_idx] or default_stim
+    stimulated_nodes=st.multiselect("Choose neurons to stimulate",nodes,default=default_stim,
+        help="These selected neurons receive an external model input during the time window below.")
     if source_pick in set(da_sources):
         source_rows=da_edges[da_edges.source.astype(str)==str(source_pick)]
         st.caption(f"Selected source has {source_rows.target.nunique()} distinct DA-labelled target nodes in this edge export.")
 
-    st.markdown("#### Model and perturbation controls")
+    st.markdown("#### Guided experiment setup")
+    preset_labels = {
+        "Explore the recorded pathway": 1.0,
+        "Test a lower pathway influence": 0.5,
+        "Test a higher pathway influence": 1.5,
+        "Switch off the DA-labelled model term": 0.0,
+    }
+    preset = st.selectbox("What would you like to explore?", list(preset_labels),
+        help="These are abstract model scenarios, not medication or treatment settings.")
+    st.caption("You can adjust every setting below. The pathway influence control changes a mathematical model parameter only.")
+    st.markdown("#### Experiment controls")
     c1,c2,c3=st.columns(3)
     with c1:
         duration=st.slider("Duration (ms)",100,1500,400,50)
@@ -92,8 +105,10 @@ with tabs[0]:
         noise=st.slider("Noise standard deviation",0.0,2.0,0.15,0.05)
     with c3:
         syn_gain=st.slider("Fast synaptic gain",0.0,0.10,0.015,0.001,format="%.3f")
-        da_multiplier=st.slider("Perturbed DA-edge multiplier",0.0,2.0,0.5,0.05)
-        da_gain=st.slider("DA pathway gain",0.0,3.0,1.0,0.1)
+        da_multiplier=st.slider("Pathway influence in the second scenario",0.0,2.0,float(preset_labels[preset]),0.05,
+            help="1.0 = reference model setting; 0 = remove this model term; values above 1 increase its mathematical influence.")
+        da_gain=st.slider("Overall modulatory gain",0.0,3.0,1.0,0.1,
+            help="A dimensionless model setting; not dopamine concentration or receptor activity.")
     seed=int(st.number_input("Matched random seed",0,999999,7))
     plasticity=st.checkbox("Enable exploratory STDP-inspired weight updates",False)
     learning_rate=st.number_input("Plasticity learning rate",0.0,0.01,0.0005,0.0001,format="%.4f",disabled=not plasticity)
@@ -178,8 +193,9 @@ with tabs[0]:
         st.download_button("Download experiment manifest",json.dumps(manifest,indent=2).encode(),file_name="dopafly_experiment_manifest.json",mime="application/json")
 
 with tabs[1]:
-    st.subheader("Dopamine-associated pathway explorer")
-    st.write("Explore the DA-labelled edge subnetwork. A transmitter label is an edge annotation, not a direct measurement of dopamine release or receptor activation.")
+    st.subheader("Visual pathway explorer")
+    st.write("Follow recorded DA-labelled connections from a selected source. Select points on the graph to collect neuron IDs for the experiment controls.")
+    st.info("The map shows recorded connectivity, not a complete biological pathway or proof of dopamine release/receptor activation.")
     if da_edges.empty:
         st.warning("No DA-labelled edges detected. Check transmitter labels and dataset provenance.")
     else:
@@ -189,6 +205,40 @@ with tabs[1]:
         c.metric("Postsynaptic targets",f"{len(da_targets):,}")
         pathway_source=st.selectbox("Inspect DA-associated source",da_sources,key="pathway_source")
         source_edges=da_edges[da_edges.source.astype(str)==str(pathway_source)].sort_values("weight",ascending=False)
+        # Compact two-layer map: selected source -> recorded DA-labelled targets.
+        shown_targets=source_edges.target.astype(str).drop_duplicates().head(35).tolist()
+        graph_nodes=[str(pathway_source)]+shown_targets
+        gx={str(pathway_source):0.0}; gy={str(pathway_source):0.0}
+        for j,nid in enumerate(shown_targets):
+            angle=(2*np.pi*j/max(1,len(shown_targets))) - np.pi/2
+            gx[nid]=1.0+0.15*np.cos(angle); gy[nid]=np.sin(angle)
+        edge_x=[]; edge_y=[]
+        for _,er in source_edges[source_edges.target.astype(str).isin(shown_targets)].iterrows():
+            target_id=str(er.target)
+            edge_x += [gx[str(pathway_source)],gx[target_id],None]
+            edge_y += [gy[str(pathway_source)],gy[target_id],None]
+        graph=go.Figure()
+        graph.add_trace(go.Scatter(x=edge_x,y=edge_y,mode="lines",line=dict(width=1.5,color="#8b9bb4"),
+            hoverinfo="skip",name="DA-labelled connections"))
+        graph.add_trace(go.Scatter(x=[gx[n] for n in graph_nodes],y=[gy[n] for n in graph_nodes],
+            mode="markers+text",text=graph_nodes,textposition="top center",
+            marker=dict(size=[24]+[14]*len(shown_targets),color=["#e09b45"]+["#4d91c6"]*len(shown_targets),
+                line=dict(width=1,color="white")),
+            customdata=graph_nodes,hovertemplate="Neuron ID: %{customdata}<extra></extra>",name="Neurons"))
+        graph.update_layout(title=f"Recorded DA-labelled outputs from neuron {pathway_source}",
+            xaxis=dict(visible=False),yaxis=dict(visible=False),height=470,
+            margin=dict(l=10,r=10,t=55,b=10),showlegend=False,clickmode="event+select",
+            dragmode="lasso")
+        selected_graph=st.plotly_chart(graph,use_container_width=True,key="pathway_graph",
+            on_select="rerun",selection_mode=("points",))
+        try:
+            chosen=[str(p.get("customdata")) for p in selected_graph.selection.points if p.get("customdata") is not None]
+            if chosen:
+                st.session_state["visual_selected_nodes"]=chosen
+                st.success(f"Selected {len(chosen)} neuron(s). These are prefilled in the experiment's neuron selector.")
+        except Exception:
+            pass
+        st.caption("Tip: use box or lasso selection to select nodes. Orange = chosen source; blue = recorded DA-labelled targets.")
         st.dataframe(source_edges.head(100),use_container_width=True,hide_index=True)
         targets=da_edges.groupby("target",as_index=False).agg(edge_records=("source","size"),weight_sum=("weight","sum")).sort_values("weight_sum",ascending=False).head(25)
         st.plotly_chart(px.bar(targets,x="weight_sum",y="target",orientation="h",title="Most represented DA-labelled target nodes"),use_container_width=True)
@@ -241,6 +291,15 @@ with tabs[2]:
         st.download_button("Download parameter sweep",sweep_df.to_csv(index=False).encode(),file_name="dopafly_parameter_sweep.csv",mime="text/csv")
 
 with tabs[3]:
+    st.subheader("How to use DopaFly")
+    st.markdown("""
+1. **Upload** the original connectome edge-list CSV in the sidebar.
+2. **Explore** the orange source neuron and blue DA-labelled target neurons in the pathway map.
+3. **Select** neurons and open the Experiment bench.
+4. **Choose** a guided scenario, then adjust the simple controls if needed.
+5. **Run** the matched comparison and inspect network activity, individual node changes and voltage traces.
+6. **Export** result tables and experiment settings for review.
+""")
     st.subheader("Model assumptions and provenance")
     st.markdown("""
 **Represented in this workbench**
@@ -263,4 +322,4 @@ The DA multiplier is a dimensionless model sensitivity parameter. Use results to
         "neuropils":sorted(edges.neuropil.unique().tolist()),"transmitter_labels":sorted(edges.transmitter.unique().tolist()),
         "DA_edges_modelled":int(len(da_edges)),"model":"exploratory current-based LIF"})
 
-st.caption("DopaFly · Research prototype · Validate dataset release, annotation semantics, licensing and model assumptions before external research claims.")
+st.caption("DopaFly · Visual research prototype · Simulated sensitivity analysis only; not a diagnostic, treatment-selection or clinical decision-support system. Validate dataset release, annotation semantics, licensing and model assumptions before research claims.")
