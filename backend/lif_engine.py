@@ -67,7 +67,9 @@ def run_lif(fast_matrix, da_matrix, config: LIFConfig):
             pre_trace*=pre_decay; post_trace*=post_decay
             if fr.size:
                 delta=config.learning_rate*(pre_trace[fr]*fired[fc].astype(np.float32)-post_trace[fc]*fired[fr].astype(np.float32))
-                fv=np.clip(fv+delta,config.weight_min,config.weight_max)
+                signs=np.sign(fv)
+                magnitudes=np.clip(np.abs(fv)+delta,config.weight_min,config.weight_max)
+                fv=signs*magnitudes
             if dr.size:
                 delta_da=config.learning_rate*(pre_trace[dr]*fired[dc].astype(np.float32)-post_trace[dc]*fired[dr].astype(np.float32))
                 dv=np.clip(dv+config.dopamine_gain*config.dopamine_multiplier*delta_da,config.weight_min,config.weight_max)
