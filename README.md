@@ -16,9 +16,9 @@ The app provides:
 - Connectome CSV upload and sparse directed network construction.
 - DA-labelled source-node and downstream-target explorer.
 - Selection of nodes for time-windowed input-current perturbation.
-- Controls for background input, stimulus amplitude and timing, noise, synaptic gain, DA pathway gain and DA-edge multiplier.
-- Matched baseline, stimulated-baseline and DA-perturbed LIF comparisons.
-- Node-level response rankings, voltage traces, response tables and reproducibility manifests.
+- A clinical-research-inspired study workflow with reference, reduced, blocked and increased model-contribution scenarios for one selected DA-labelled source pathway.
+- Matched reference and pathway-perturbed LIF comparisons, with other DA-labelled source rows held at reference contribution.
+- Direct-target response plots, node-level response rankings, voltage traces, response tables and reproducibility manifests.
 - DA-parameter sweeps with response curves.
 
 ## Google Colab notebook
@@ -70,3 +70,16 @@ The researcher-facing **Circuit Studio** creates an editable experimental overla
 **Ethical purpose:** DopaFly is designed as a dry-lab hypothesis-prioritisation and training environment aligned with the 3Rs—Replacement, Reduction and Refinement. It may help researchers screen computational hypotheses, identify informative conditions and better target follow-up work, potentially reducing unnecessary animal use. It has not been validated to replace all preclinical animal studies or establish that animal use has been avoided. Any claim of replacement or reduction requires independent validation, institutional ethical review and documented evidence.
 
 The current model remains a simplified exploratory LIF network. It does not model receptor-specific dopamine signalling, disease progression, pharmacokinetics, whole-organism physiology or clinical outcomes. A visualised pathway edit is a model assumption, not an intervention performed in a fly or patient.
+
+
+## Pathway perturbation study interface
+
+The Experiment Bench now allows a researcher to select a DA-labelled source node and compare:
+- **Reference:** selected source's DA-labelled outgoing matrix contribution remains unchanged.
+- **Reduced:** the selected source's DA-labelled matrix row is scaled down.
+- **Blocked:** the selected source's DA-labelled matrix row is set to zero for the model run.
+- **Increased:** the selected source's DA-labelled matrix row is scaled up.
+
+The perturbation is applied to that source neuron's outgoing DA-labelled row only; other DA-labelled source rows remain at reference contribution. The interface reports direct-target simulated firing-rate changes alongside network-level summaries.
+
+**Important:** these are mathematical sensitivity scenarios. The increased condition does not simulate dopamine release, and the blocked condition does not simulate a drug or receptor antagonist. The model has no dopamine concentration, release/reuptake kinetics, receptor occupancy, cell-specific receptor signalling, pharmacokinetics or validated clinical interpretation. Use the outputs only for exploratory hypothesis prioritisation.
