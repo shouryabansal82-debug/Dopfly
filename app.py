@@ -106,7 +106,7 @@ def load_default_data():
 with st.sidebar:
     st.header("Data source")
     uploaded = st.file_uploader("Upload a FlyWire edge CSV", type=["csv"])
-    st.caption("The included file is the 710-row edge export supplied for this project.")
+    st.caption("Upload your own connectome edge CSV. No dataset is bundled by default.")
     st.divider()
     st.header("Workspace")
     st.caption("DopaFly · FlyWire FAFB-compatible workflow")
