@@ -1,49 +1,63 @@
-# DopaFly — Streamlit Frontend
+# DopaFly — Connectome-Constrained Neural-Dynamics Workbench
 
-## Included
-- `app.py` — interactive Streamlit application with a biology-first dopamine explorer, receptor guide, pathway walkthrough, what-if perturbation interface, neuron-response ranking, and literature evidence panels
-- `data/connections.csv` — supplied FlyWire-compatible edge export
-- `DopaFly_Complete_Connectome_LIF_Plasticity.ipynb` — original 21-section / 45-cell Colab notebook
-- `requirements.txt` — Python dependencies
+DopaFly combines a Streamlit research interface, a reusable Python backend and a Google Colab workflow.
 
-## Run locally
+## Open the Colab notebook
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/shouryabansal82-debug/Dopfly/blob/main/notebooks/DopaFly_Colab.ipynb)
+
+1. Open the notebook using the badge.
+2. Run the cells from top to bottom.
+3. Upload your connectome edge CSV when prompted.
+4. Inspect the baseline LIF run and matched DA-parameter sensitivity comparison.
+5. Download scenario metrics, node-level responses and the run manifest.
+
+The notebook clones this repository and imports the shared modules in `backend/`. It starts with a 500-node cap for Colab resource safety.
+
+## Repository layout
+
+```text
+Dopfly/
+├── app.py
+├── backend/
+│   ├── __init__.py
+│   ├── connectome.py
+│   ├── lif_engine.py
+│   └── experiments.py
+├── notebooks/
+│   └── DopaFly_Colab.ipynb
+├── DopaFly_Complete_Connectome_LIF_Plasticity.ipynb
+└── requirements.txt
+```
+
+## Run the Streamlit app locally
+
 ```bash
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
+# Windows PowerShell:
+.venv\\Scripts\\Activate.ps1
 # macOS/Linux:
 source .venv/bin/activate
-
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Then open the local URL printed by Streamlit (usually `http://localhost:8501`).
+Upload your edge CSV in the app sidebar. The dataset is not assumed to be bundled in this repository.
 
-## Deploy on Streamlit Community Cloud
-1. Upload this folder to a GitHub repository.
-2. In Streamlit Community Cloud, create an app from that repository.
-3. Set the main file path to `app.py`.
-4. Deploy.
+## Input data
 
-## Dataset currently included
-The supplied `connections.csv` has 710 rows, 5 columns (`From`, `To`, `Neuropil`,
-`Synapses`, `Neuro Transmitter`), 264 unique source IDs, 137 unique target IDs,
-and 349 unique IDs across both endpoints. It contains 9 neuropil labels and
-4 transmitter labels (ACH, DA, GLUT, GABA).
+Accepted source columns include `source`, `from`, `pre_root_id`; target columns include `target`, `to`, `post_root_id`. Optional fields include synapse weight, neuropil and transmitter annotations.
 
-This is an edge export, not a complete FlyWire connectome download. The app builds
-node summaries from edge observations; it does not invent missing neuron metadata.
+## Scientific scope and interpretation
 
-## Biology-first interactive features
-- **Dopamine biology:** explore Dop1R1, Dop1R2, Dop2R and DopEcR in plain language.
-- **Pathway walkthrough:** move from dopamine-producing neurons to release, receptor response, circuit effects and published physiological observations.
-- **Biological what-if experiment:** select a motor, learning, sleep/arousal or general circuit question before running a matched network sensitivity comparison.
-- **Downstream response ranking:** inspect which recorded network nodes show the largest simulated activity changes.
-- **Physiology & evidence:** browse published locomotion, sleep/arousal and learning findings, kept separate from simulation outputs.
+- Directed matrix convention: `W[i,j]` represents an edge from presynaptic node `i` to postsynaptic node `j`.
+- GABA-labelled fast edges are assigned a negative sign; other non-DA edges are positive in this simplified prototype.
+- DA-labelled edges are represented separately and enter through an explicit modulatory current term.
+- The DA multiplier is dimensionless. It is not dopamine concentration, receptor occupancy, medication dose or a pharmacological intervention.
+- Optional STDP-inspired plasticity is a modelling scaffold, not a validated Drosophila learning rule.
+- Receptor-specific expression and intracellular signalling are not inferred from the edge CSV.
 
-## Scientific scope
-The LIF and DA-labelled-edge multiplier are exploratory computational abstractions. The receptor guide is educational literature context; receptor-specific expression and signalling are not represented in the supplied edge CSV.
-They are not a validated Drosophila dopamine disease model, a pharmacological model,
-or evidence of drug efficacy or altered animal behaviour. Confirm the exact FlyWire
-dataset release and provenance before making research claims.
+**DopaFly is an exploratory computational prototype.** It is not a validated Parkinson's disease model, disease-progression predictor, clinical tool, validated behavioural model or replacement for animal experiments. Simulated firing rates must not be presented as locomotion, sleep, learning or disease severity. Do not claim confirmed animals saved without independent laboratory records.
+
+Validate dataset release, provenance, licensing, edge semantics, model assumptions and all biological interpretations independently before research dissemination.
